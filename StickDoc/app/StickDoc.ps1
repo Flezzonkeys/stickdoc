@@ -623,7 +623,8 @@ function Check-Drives {
         if ($pd.SerialNumber) { $info += "S/N $(([string]$pd.SerialNumber).Trim())" }
         if ($pd.FirmwareVersion) { $info += "firmware $(([string]$pd.FirmwareVersion).Trim())" }
         if ($disk) {
-            $ps = @{ 1 = 'MBR'; 2 = 'GPT' }[[int]$disk.PartitionStyle]
+            $psRaw = [string]$disk.PartitionStyle
+            $ps = if ($psRaw -match '^\d+$') { @{ 1 = 'MBR'; 2 = 'GPT' }[[int]$psRaw] } elseif ($psRaw -match '^(MBR|GPT)$') { $psRaw.ToUpper() } else { $null }
             if ($ps) { $info += $ps }
             if ($disk.IsBoot -or $disk.IsSystem) { $info += 'Windows disk' }
         }
