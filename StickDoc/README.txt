@@ -1,4 +1,4 @@
-StickDoc 1.0.1
+StickDoc 1.0.2
 ==============
 
 Portable health check for RMA work. Nothing is installed and nothing
@@ -17,11 +17,15 @@ Every run saves into the "Reports" folder:
   <date>_<RMA>_<serial>.json   all data, machine-readable
   ..._battery.html             Windows battery report (laptops)
   ..._dumps                    copied bluescreen minidumps (if any)
+  last-run.log                 progress of the last run, shows where a
+                               run stopped if the PC froze
 If the stick is write-protected the report goes to the desktop.
 
 In the report: click a card for details, "Copy summary" puts a short
 text into the clipboard for the ticket, "Print / PDF" prints all
 details. Notes typed into "Technician notes" are printed too.
+The report page cannot save notes by itself: "Save notes" downloads
+them as a text file, and closing the tab warns about unsaved notes.
 
 "Kundenbericht" opens a one-page report for the customer in German.
 It lists only the areas with problems, in plain words with a
@@ -54,10 +58,14 @@ Put smartctl.exe from smartmontools into the "tools" folder
 are used, which have fewer details.
 
 ADVANCED
-Run the script directly for options, for example:
+Options can be given to StickDoc.cmd (StickDoc.cmd 12345 -Days 60) or
+to the script directly, for example:
   powershell -ExecutionPolicy Bypass -File app\StickDoc.ps1 -Rma 12345 -Days 60
   -Rma <text>    RMA number without asking
-  -Days <n>      how far back to look in the event logs (default 30)
+  -Days <n>      how far back to look in the event logs (1-365, default 30)
+                 If the System log is shorter or Windows is newer, the
+                 report says how many days it really covers.
+  -NoPrompt      do not ask for the RMA number
   -OutDir <dir>  different folder for the reports
   -NoOpen        do not open the browser
   -NoDumps       do not copy minidumps

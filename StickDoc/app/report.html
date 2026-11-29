@@ -199,6 +199,7 @@ body.cust #customer { display: block; }
         <button class="btn" id="b-expand" type="button">Show all details</button>
         <button class="btn" id="b-copy" type="button">Copy summary</button>
         <button class="btn" id="b-print" type="button">Print / PDF</button>
+        <button class="btn" id="b-notes" type="button">Save notes</button>
         <button class="btn" id="b-cust" type="button">Kundenbericht</button>
       </div>
       <div class="chips" id="chips"></div>
@@ -441,6 +442,38 @@ body.cust #customer { display: block; }
   });
 
 
+  // ---------------------------------------------------------------- notes
+  // The report is opened from file://, where nothing can be written back. Notes are lost on reload,
+  // so they can be downloaded as a text file and closing the tab warns while notes are unsaved.
+  var dirty = false;
+  function noteText(id) { var n = document.getElementById(id); return n ? n.innerText.trim() : ""; }
+  document.addEventListener("input", function (e) {
+    if (e.target && (e.target.id === "notes" || e.target.id === "k-notes")) dirty = true;
+  });
+  window.addEventListener("beforeprint", function () { dirty = false; });
+  window.addEventListener("beforeunload", function (e) {
+    if (!dirty || !(noteText("notes") || noteText("k-notes"))) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
+  document.getElementById("b-notes").addEventListener("click", function () {
+    var t = noteText("notes"), k = noteText("k-notes");
+    if (!t && !k) { say("No notes to save"); return; }
+    var out = "StickDoc notes - " + R.time + (R.rma ? " - RMA " + R.rma : "") + "\r\n" + name + (dev.serial ? ", S/N " + dev.serial : "") + "\r\n";
+    if (t) out += "\r\nTechnician notes:\r\n" + t.replace(/\r?\n/g, "\r\n") + "\r\n";
+    if (k) out += "\r\nKundenbericht, Diagnose / Bemerkung:\r\n" + k.replace(/\r?\n/g, "\r\n") + "\r\n";
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["\ufeff" + out], { type: "text/plain;charset=utf-8" }));
+    var base = decodeURIComponent((location.pathname.split("/").pop() || "report").replace(/\.html?$/i, ""));
+    a.download = base + "_notes.txt";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+    dirty = false;
+    say("Notes saved to Downloads");
+  });
+
   // ---------------------------------------------------------------- customer report (German)
   var AREA = { sysinfo: "Windows", usage: "Arbeitsspeicher", drives: "Laufwerke (SSD/HDD)", volumes: "Speicherplatz",
     temps: "Temperaturen", battery: "Akku", devices: "Geräte und Treiber", bluescreens: "Systemabstürze",
@@ -506,12 +539,12 @@ body.cust #customer { display: block; }
       case "usb": return ["Fehler an USB-Anschlüssen oder USB-Geräten (" + times(f.n) + ").", "USB-Geräte und Anschlüsse prüfen."];
       case "boot_fail": return ["Windows konnte nicht starten (" + times(f.n) + ").", "Startlaufwerk und Windows-Installation prüfen."];
       case "apps": return ["Programme sind in den letzten " + f.days + " Tagen " + times(f.n) + " abgestürzt, am häufigsten " + f.top + ".", "Betroffene Programme aktualisieren oder neu installieren."];
-      case "services": return [f.n + " wichtige Windows-Dienste laufen nicht.", "Windows reparieren lassen."];
-      case "services_failed": return [f.n + " Windows-Dienste konnten nicht starten.", "Betroffene Programme prüfen."];
+      case "services": return [f.n === 1 ? "Ein wichtiger Windows-Dienst läuft nicht." : f.n + " wichtige Windows-Dienste laufen nicht.", "Windows reparieren lassen."];
+      case "services_failed": return [f.n === 1 ? "Ein Windows-Dienst konnte nicht starten." : f.n + " Windows-Dienste konnten nicht starten.", "Betroffene Programme prüfen."];
       case "updates_old": return ["Das letzte Windows-Update ist " + num(f.days) + " Tage alt.", "Windows aktualisieren."];
       case "updates_failed": return [times(f.n).charAt(0).toUpperCase() + times(f.n).slice(1) + " ist ein Update fehlgeschlagen.", "Windows Update erneut ausführen."];
       case "wu_disabled": return ["Windows Update ist ausgeschaltet.", "Windows Update wieder einschalten."];
-      case "threats": return ["Der Virenschutz hat " + f.n + " Bedrohung" + (f.n === 1 ? "" : "en") + " gefunden.", "Vollständigen Virenscan durchführen."];
+      case "threats": return ["Der Virenschutz hat " + (f.n === 1 ? "eine Bedrohung" : f.n + " Bedrohungen") + " gefunden.", "Vollständigen Virenscan durchführen."];
       case "no_av": return ["Kein aktiver Virenschutz.", "Virenschutz einschalten."];
       case "fw_off": return ["Die Firewall ist ausgeschaltet.", "Firewall einschalten."];
     }
@@ -579,8 +612,13 @@ body.cust #customer { display: block; }
     ["Datum", "Techniker", "Unterschrift"].forEach(function (x) { sg.appendChild(el("div", "", x)); });
     end.appendChild(sg);
     sh.appendChild(end);
-    end.appendChild(el("p", "k-foot", "Automatische Prüfung mit " + R.tool + " " + R.version + ". Ausgewertet wurden der Zustand der Hardware und die Windows-Protokolle der letzten " +
-      R.days + " Tage. Am Gerät wurde dabei nichts verändert. Aufgeführt sind nur Bereiche mit Auffälligkeiten."));
+    // logDays: how far back the Windows logs really went (short log or new Windows install)
+    var ld = (typeof R.logDays === "number" && R.logDays < R.days) ? R.logDays : R.days;
+    var logTxt = ld < R.days
+      ? "die Windows-Protokolle, die auf diesem Gerät nur " + (ld === 1 ? "einen Tag" : ld + " Tage") + " zurückreichen (statt " + R.days + " Tage)"
+      : "die Windows-Protokolle der letzten " + R.days + " Tage";
+    end.appendChild(el("p", "k-foot", "Automatische Prüfung mit " + R.tool + " " + R.version + ". Ausgewertet wurden der Zustand der Hardware und " +
+      logTxt + ". Am Gerät wurde dabei nichts verändert. Aufgeführt sind nur Bereiche mit Auffälligkeiten."));
   }
   buildCustomer();
   document.getElementById("b-cust").addEventListener("click", function () { document.body.classList.add("cust"); window.scrollTo(0, 0); });
@@ -588,7 +626,8 @@ body.cust #customer { display: block; }
   document.getElementById("c-print").addEventListener("click", function () { window.print(); });
 
   var foot = document.getElementById("foot");
-  [R.tool + " " + R.version, "events from the last " + R.days + " days",
+  var logDays = (typeof R.logDays === "number" && R.logDays < R.days) ? R.logDays : R.days;
+  [R.tool + " " + R.version, logDays < R.days ? "events: log only covers " + logDays + " of " + R.days + " days" : "events from the last " + R.days + " days",
    R.admin ? "run as administrator" : "run WITHOUT administrator rights", "read-only check, nothing was changed"]
     .forEach(function (t) { foot.appendChild(el("span", "", t)); });
 })();

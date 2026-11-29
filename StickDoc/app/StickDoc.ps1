@@ -14,7 +14,7 @@ License: MIT
 param(
     [string]$Rma,
     [string]$OutDir,
-    [int]$Days = 30,
+    [ValidateRange(1, 365)][int]$Days = 30,
     [switch]$NoPrompt,
     [switch]$NoOpen,
     [switch]$NoDumps
@@ -24,7 +24,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 # Windows PowerShell 5.1 otherwise writes some arrays as {"value": [...], "Count": n} into JSON
 Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
-$VERSION = '1.0.1'
+$VERSION = '1.0.2'
 $AppDir = $PSScriptRoot
 $Root = Split-Path -Parent $AppDir
 $Inv = [Globalization.CultureInfo]::InvariantCulture
@@ -209,7 +209,7 @@ function Get-BootInfo {
     return @{ Mode = $mode; SecureBoot = $sb }
 }
 
-$ChassisMap = @{ 3 = 'Desktop'; 4 = 'Low profile desktop'; 5 = 'Pizza box'; 6 = 'Mini tower'; 7 = 'Tower'; 8 = 'Portable'; 9 = 'Laptop';
+$ChassisMap = @{ 1 = 'Other'; 2 = ''; 3 = 'Desktop'; 4 = 'Low profile desktop'; 5 = 'Pizza box'; 6 = 'Mini tower'; 7 = 'Tower'; 8 = 'Portable'; 9 = 'Laptop';
     10 = 'Notebook'; 11 = 'Handheld'; 12 = 'Docking station'; 13 = 'All-in-one'; 14 = 'Sub notebook'; 15 = 'Space-saving';
     16 = 'Lunch box'; 17 = 'Main server chassis'; 23 = 'Rack mount'; 24 = 'Sealed-case PC'; 30 = 'Tablet'; 31 = 'Convertible';
     32 = 'Detachable'; 33 = 'IoT gateway'; 34 = 'Embedded PC'; 35 = 'Mini PC'; 36 = 'Stick PC' }
@@ -278,7 +278,7 @@ function Check-SysInfo {
     if (-not $serial) { $serial = Clean $csp.IdentifyingNumber }
     if (-not $serial) { $serial = Clean $enc.SerialNumber }
     $sku = Clean $cs.SystemSKUNumber
-    $chassis = @($enc.ChassisTypes | ForEach-Object { Map $ChassisMap $_ }) -join ', '
+    $chassis = @($enc.ChassisTypes | ForEach-Object { Map $ChassisMap $_ } | Where-Object { $_ -and $_ -notlike 'code *' }) -join ', '
 
     $Script:Identity = @{ Name = $env:COMPUTERNAME; Maker = $maker; Model = $model; Serial = $serial; Sku = $sku; Chassis = $chassis }
 
@@ -425,6 +425,8 @@ function Check-SysInfo {
     $devName = ($maker, $model | Where-Object { $_ }) -join ' '
     $summary = @($devName, $cpuShort.Trim(), $gpuShort, "$ramShort RAM") | Where-Object { $_ }
     $Script:Identity.Short = "$($cpuShort.Trim()), $(if ($gpuShort) { "$gpuShort, " })$ramShort RAM"
+    # Normally an info card; a missing activation or graphics driver makes it a warning
+    if (@($Script:Customer | Where-Object { $_.area -eq 'sysinfo' }).Count) { return New-Result 'sysinfo' 'System info' 'warn' ($summary -join ', ') $d }
     return New-Result 'sysinfo' 'System info' 'info' ($summary -join ', ') $d -Info
 }
 
@@ -502,6 +504,11 @@ function Get-SmartctlData {
     return $list
 }
 
+# SMART wear attributes (names as in smartmontools drivedb.h), in order of preference
+$WearNames = 'Percent_Lifetime_Remain', 'Remaining_Lifetime_Perc', 'SSD_Life_Left', 'Life_Remaining_Percent', 'Lifetime_Left',
+    'Percent_Life_Remaining', 'SSD_Remaining_Life_Perc', 'Perc_Rated_Life_Remain', 'PCT_Life_Remaining', 'Lifetime_Remaining',
+    'Remaining_Life', 'Media_Wearout_Indicator', 'Wear_Leveling_Count'
+
 # SMART evaluation, the same rules as the Linux version
 function Test-Smart($s) {
     $st = 'ok'; $notes = @(); $extra = @(); $temp = $null; $why = @()
@@ -531,8 +538,13 @@ function Test-Smart($s) {
             $a = $attrs[$pair[0]]
             if ($a -and $a.raw -and $a.raw.value) { $st = Get-Worst $st 'warn'; $notes += "$($a.raw.value) $($pair[1])"; $why += 'sectors' }
         }
+        # Go by the attribute name from smartctl's drive database: the same ID means different things
+        # on different drives (231 is the temperature on many HDDs, 177 is Wear_Range_Delta on some Crucial SSDs).
+        # Only names whose normalized value counts down the remaining life.
         $wear = $null
-        foreach ($id in 177, 231, 233) { if (-not $wear -and $attrs[$id]) { $wear = $attrs[$id] } }
+        foreach ($wn in $WearNames) {
+            foreach ($a in $attrs.Values) { if (-not $wear -and [string]$a.name -eq $wn) { $wear = $a } }
+        }
         if ($wear -and $null -ne $wear.value) {
             $left = [int]$wear.value
             $notes += "$(100 - $left)% worn"
@@ -680,7 +692,8 @@ function Check-Volumes {
         $warnAt, $failAt = 85, 95
         $st = if ($pct -ge $failAt) { 'fail' } elseif ($pct -ge $warnAt) { 'warn' } else { 'ok' }
         if ($L -eq $sysLetter -and $ld.FreeSpace -lt 10GB) { $st = Get-Worst $st 'warn' }
-        $name = if ($L -eq $sysLetter) { "${L}: (Windows)" } else { "${L}:" }
+        # No colon in the name: the report splits detail lines at the first ': '
+        $name = "Drive $L" + $(if ($L -eq $sysLetter) { ' (Windows)' } else { '' })
         $label = Clean $ld.VolumeName
         $line = "${name}: $(N $pct)% used, $(Format-Bytes $ld.FreeSpace) free of $(Format-Bytes $ld.Size), $($ld.FileSystem)$(if ($label) { ", '$label'" })"
 
@@ -704,8 +717,8 @@ function Check-Volumes {
         if ($h -in 'Warning', 'Unhealthy') { Add-Cust 'volumes' $st 'fs_health' @{ drive = $L } }
         elseif ($st -ne 'ok') { Add-Cust 'volumes' $st 'space' @{ drive = $L; pct = [int]$pct; free = [math]::Round($ld.FreeSpace / 1GB, 1) } }
         $d.Add($line)
-        $parts += "$name $(N $pct)%"
-        $g += New-Gauge $name $pct $warnAt $failAt
+        $parts += "${L}: $(N $pct)%"
+        $g += New-Gauge "${L}:" $pct $warnAt $failAt
     }
     if ($Script:Bitlocker.Count) {
         $list = ($Script:Bitlocker | ForEach-Object { "${_}:" }) -join ', '
@@ -778,7 +791,7 @@ function Check-Temps {
         $parts += 'CPU throttling'
     }
     $d.Add('Windows has no CPU core sensor; for full sensor data use HWiNFO or LibreHardwareMonitor')
-    $d.Add('Measured at check time')
+    $d.Add('Measured while the check was running, so under some load and not an idle temperature')
     if (-not $parts) { return New-Result 'temps' 'Temperatures' 'info' 'No readable temperature sensors' $d -Info }
     return New-Result 'temps' 'Temperatures' $st ($parts -join ', ') $d
 }
@@ -857,8 +870,10 @@ $PnpCodes = @{ 1 = 'not configured correctly'; 3 = 'driver corrupted or out of m
 function Check-Devices {
     $d = New-Object System.Collections.Generic.List[string]
     $all = @(Get-Cim Win32_PnPEntity)
-    $bad = @($all | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 0, 22, 45 })
+    # 24 and 45 are mostly ghost entries of devices that were plugged in before, not faults
+    $bad = @($all | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -notin 0, 22, 24, 45 })
     $disabled = @($all | Where-Object { $_.ConfigManagerErrorCode -eq 22 })
+    $absent = @($all | Where-Object { $_.ConfigManagerErrorCode -eq 24 })
     $st = 'ok'
     if ($bad.Count) {
         $st = 'warn'
@@ -875,6 +890,10 @@ function Check-Devices {
     if ($disabled.Count) {
         $d.Add("Disabled devices: $($disabled.Count)")
         foreach ($b in $disabled) { $d.Add("    $($b.Name)") }
+    }
+    if ($absent.Count) {
+        $d.Add("Not present (code 24): $($absent.Count), usually devices that were unplugged")
+        foreach ($b in ($absent | Select-Object -First 10)) { $d.Add("    $(if ($b.Name) { $b.Name } else { $b.DeviceID })") }
     }
 
     # Which components Windows sees, to check against the device's spec sheet
@@ -956,19 +975,21 @@ function Check-Bluescreens {
             $d.Add("    $($c.N)x $k, last $(Format-Date $c.Last -Time)$(if ($c.Hint) { " - $($c.Hint)" })")
         }
     } else { $d.Add("Bluescreens in the last $Days days: none") }
+    if ($Script:LogNote) { $d.Add($Script:LogNote) }
 
     # Kernel-Power 41: Windows did not shut down cleanly (freeze, power loss, reset button)
     $kp = @(Get-Events @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $Since } 200)
-    $hard = 0; $btn = 0
+    $hard = 0; $btn = 0; $lastKp = $null
     foreach ($e in $kp) {
         $ed = Get-EventData $e
         if ([string]$ed['BugcheckCode'] -notin '', '0') { continue }   # already counted as a bluescreen
         if ([string]$ed['PowerButtonTimestamp'] -notin '', '0') { $btn++ } else { $hard++ }
+        if (-not $lastKp) { $lastKp = $e.TimeCreated }   # events come newest first
     }
     if ($hard + $btn) {
         $st = Get-Worst $st 'warn'
         Add-Cust 'bluescreens' 'warn' 'restarts' @{ n = $hard + $btn; btn = $btn; days = $Days }
-        $d.Add("Unexpected restarts without a bluescreen: $($hard + $btn) (last $(Format-Date $kp[0].TimeCreated -Time))")
+        $d.Add("Unexpected restarts without a bluescreen: $($hard + $btn) (last $(Format-Date $lastKp -Time))")
         if ($hard) { $d.Add("    $hard x power lost, reset or hard freeze") }
         if ($btn) { $d.Add("    $btn x power button held to switch off") }
     } else { $d.Add('Unexpected restarts without a bluescreen: none') }
@@ -1057,6 +1078,7 @@ function Check-HwEvents {
     $top = $other | Group-Object ProviderName | Sort-Object Count -Descending | Select-Object -First 8
     $d.Add("Other system errors: $($other.Count)$(if ($top) { ' (' + (($top | ForEach-Object { "$($_.Name) $($_.Count)x" }) -join ', ') + ')' })")
     $d.Add("Windows system log, last $Days days")
+    if ($Script:LogNote) { $d.Add($Script:LogNote) }
     $summary = if ($hits.Count) { (($hits.Keys | Select-Object -First 3 | ForEach-Object { "$($hits[$_].E.Count)x $_" }) -join ', ') } else { "No hardware errors in $Days days" }
     return New-Result 'hwevents' 'Hardware events' $st $summary $d
 }
@@ -1184,7 +1206,8 @@ function Check-Updates {
     if ($reboot) { $d.Add('Restart pending to finish installing updates'); Add-Flag 'info' 'A restart is pending to finish Windows updates' }
     $wu = @(Get-Cim Win32_Service -Filter "Name='wuauserv'")[0]
     if ($wu -and $wu.StartMode -eq 'Disabled') { $st = 'warn'; $d.Add('Windows Update service is disabled'); Add-Cust 'updates' 'warn' 'wu_disabled' }
-    if ($Script:Identity.Os -match 'Windows 10') { $d.Add('Windows 10 reached end of support on 2025-10-14') }
+    # LTSC/LTSB editions have their own, longer support dates
+    if ($Script:Identity.Os -match 'Windows 10' -and $Script:Identity.Os -notmatch 'LTSC|LTSB') { $d.Add('Windows 10 reached end of support on 2025-10-14') }
 
     $summary = if ($last) { "Last update $(Format-Ago $last)" } else { 'Update history not readable' }
     if ($failed.Count) { $summary += ", $($failed.Count) failed" }
@@ -1384,6 +1407,24 @@ Write-Log "Folder: $Root"
 Write-Log 'Looking for the stick drive'
 $Script:Stick = Get-StickInfo
 Write-Log "Stick: $(if ($Script:Stick) { "disk $($Script:Stick.Disk), drive $($Script:Stick.Letter):" } else { 'not detected' })"
+
+# How far back the logs really go: a small or freshly cleared System log, or a fresh Windows install,
+# would otherwise turn "nothing found" into a false "none in the last 30 days"
+$Script:LogDays = $Days
+$Script:LogNote = $null
+$oldest = @(Get-WinEvent -LogName System -MaxEvents 1 -Oldest -ErrorAction SilentlyContinue)
+$logAge = if ($oldest.Count -and $oldest[0].TimeCreated) { ($Now - $oldest[0].TimeCreated).TotalDays } else { $null }
+$instAge = if ($osv.InstallDate) { ($Now - $osv.InstallDate).TotalDays } else { $null }
+if ($null -ne $logAge -and $logAge -lt $Days * 0.9) {
+    $Script:LogDays = [math]::Max(0, [int][math]::Floor($logAge))
+    $Script:LogNote = "The System log only goes back $($Script:LogDays) days (since $(Format-Date $oldest[0].TimeCreated -Time)), not $Days"
+    if ($null -ne $instAge -and $instAge -lt $Days) { $Script:LogNote += ", Windows was installed $(Format-Date $osv.InstallDate)" }
+    Add-Flag 'warn' "$($Script:LogNote). Older bluescreens and errors cannot be seen."
+}
+# InstallDate alone is no proof: feature updates (e.g. 24H2 to 25H2) reset it but keep the logs,
+# so it is only mentioned above as a likely reason when the log itself is short
+Write-Log "Log coverage: $($Script:LogDays) of $Days days"
+
 # Preliminary file name; the device serial is added after the system info check
 $stamp = $Now.ToString('yyyy-MM-dd_HHmm', $Inv)
 $Script:ReportBase = Join-Path $OutDir "$stamp$(if ($Rma) { '_' + (Safe-Name $Rma) })_$(Safe-Name $env:COMPUTERNAME)"
@@ -1428,7 +1469,8 @@ foreach ($c in $plan) {
 }
 $checks = @($order | ForEach-Object { $results[$_] } | Where-Object { $_ })
 if (-not $IsAdmin) { Add-Flag 'warn' 'Not run as administrator: drive, battery, BitLocker and crash data may be missing' }
-$overall = Get-Worst @($checks | ForEach-Object { $_.status })
+# Customer findings count too: info cards like System info can still report a missing driver or activation
+$overall = Get-Worst @($checks | ForEach-Object { $_.status }) @($Script:Customer | ForEach-Object { $_.level })
 
 # Plain-text summary for tickets and e-mails
 $id = $Script:Identity
@@ -1452,7 +1494,7 @@ $summaryText = $txt -join "`r`n"
 
 $report = [ordered]@{
     tool = 'StickDoc'; version = $VERSION
-    time = $Now.ToString('yyyy-MM-dd HH:mm', $Inv); days = $Days; admin = $IsAdmin
+    time = $Now.ToString('yyyy-MM-dd HH:mm', $Inv); days = $Days; logDays = $Script:LogDays; admin = $IsAdmin
     rma = $Rma; overall = $overall; headline = $headline
     device = [ordered]@{ name = $id.Name; maker = $id.Maker; model = $id.Model; serial = $id.Serial; sku = $id.Sku; chassis = $id.Chassis; os = $id.Os; short = $id.Short }
     flags = @($Script:Flags); checks = $checks; customer = @($Script:Customer); summaryText = $summaryText
@@ -1463,7 +1505,15 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 $base = $Script:ReportBase
 [IO.File]::WriteAllText("$base.json", $json, $utf8)
 [IO.File]::WriteAllText("$base.txt", $summaryText, $utf8)
-$template = [IO.File]::ReadAllText((Join-Path $AppDir 'report.html'), [Text.Encoding]::UTF8)
+$tplPath = Join-Path $AppDir 'report.html'
+if (-not (Test-Path -LiteralPath $tplPath)) {
+    Write-Log "ERROR: template missing: $tplPath"
+    Write-Host ''
+    Write-Host "  app\report.html is missing, the stick was not copied completely." -ForegroundColor Red
+    Write-Host "  The data was saved anyway: $base.txt and $base.json" -ForegroundColor Yellow
+    exit 1
+}
+$template = [IO.File]::ReadAllText($tplPath, [Text.Encoding]::UTF8)
 $embedded = ($report | ConvertTo-Json -Depth 8 -Compress).Replace('</', '<\/')
 $html = $template.Replace('/*__REPORT_JSON__*/null', $embedded)
 [IO.File]::WriteAllText("$base.html", $html, $utf8)
