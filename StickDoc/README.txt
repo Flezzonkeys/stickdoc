@@ -1,4 +1,4 @@
-StickDoc 1.0.0
+StickDoc 1.0.1
 ==============
 
 Portable health check for RMA work. Nothing is installed and nothing

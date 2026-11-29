@@ -24,7 +24,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 # Windows PowerShell 5.1 otherwise writes some arrays as {"value": [...], "Count": n} into JSON
 Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
-$VERSION = '1.0.0'
+$VERSION = '1.0.1'
 $AppDir = $PSScriptRoot
 $Root = Split-Path -Parent $AppDir
 $Inv = [Globalization.CultureInfo]::InvariantCulture
